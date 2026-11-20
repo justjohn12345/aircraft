@@ -103,3 +103,25 @@ V/S law (3809–3832): the pitch-change limit is 0.05 g, raised to 0.1 g during 
 is `law == VS` entered with target 0, or target set to 0 **from a previous target > 500 fpm**, held while the target
 stays 0. The FPA law (3446–3467) is the same with `prevTarget > 1.0°`. Only positive previous targets count: a level-off
 from a V/S descent target (−1000 → 0) keeps the 0.05 g limit. Probably meant to be |prevTarget| (inferred).
+
+## FBW's fix (PR #11035, 2026-11-20)
+
+The law no longer keeps state across captures: while the law is not ALT_ACQ it recomputes, every frame,
+
+```
+dH_offset = | max(dH / Hdot, 0.1) · 500 − 100 |     ft (dH / Hdot in min)
+k         = Hdot / (dH + sign(dH) · dH_offset)
+maxH_dot  = |Hdot|
+```
+
+and freezes them while ALT_ACQ is active (so the values come from the frame before entry); `wasActive_a` is gone and
+`dH_offset` starts at 40. Compared with the personal fix (gain from dH alone, `dH_offset = |500·|dH/Hdot| − 100|`
+capped at 10000 ft, |dH| ≥ 1 ft):
+- Same law whenever dH and Hdot have the same sign and |dH/Hdot| ≥ 0.1 min, i.e. every corpus capture but two: the
+  entry command equals the current V/S and the arrival V/S is the same.
+- dH/Hdot < 0.1 min (2 corpus captures, −167 ft at −2696 fpm and −30 ft at −898 fpm): offset 50 ft instead of 69 and
+  83 ft, arrival 621 and 561 fpm instead of 788 and 660. Minor.
+- Nothing carries over, so the on-ground entries no longer affect later captures (finding 2 is gone, as with the
+  personal fix).
+- No guards: Hdot exactly +0 with dH > 0 (or Hdot −0 with dH < 0), or dH exactly 0, gives `inf · 0` = NaN for that capture
+  (the personal fix clamps both). Not seen in the corpus (the on-ground V/S is never exactly 0), so theoretical.
