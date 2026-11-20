@@ -172,10 +172,47 @@ pitch acceleration filter and delay, THS order, integrator and reload, battery c
 lateral normal, 2 lateral direct, 89 pitch normal + block IO, 28 alternate, 2 direct). 306 values per ELAC, 612 per
 step.
 
-## Replay: inputs rebuilt from the record (`src/efcs_drive.h`, `elac-replay`)
+## Replay (`src/efcs_drive.h`, `elac-replay`)
+
+### Recorded inputs (3209005)
+
+The personal format 3209005 (branch `personal/fdr-fbw`) records each ELAC's model inputs as its wrapper handed them to
+the model (`Elac::update()` copies them right before `setExternalInputs()`; it sets `computer_running` only afterwards,
+so the model runs on the previous frame's `monitoringHealthy`). `elac-replay`, `elac-check` and the corpus script use
+them as they are; `--rebuild` takes the path below instead. Unlike the FAC, the ELAC wrapper steps its model on every
+update, healthy or not (computer_running false while unpowered, failed or self-testing), and the interface updates both
+ELACs on every recorded frame: no ELAC block repeats in the recording (a repeating one would be taken as a unit that
+did not step and not be stepped, as `fac_drive.h` does).
+
+Result on the first 3209005 recording (2026-11-19-21-34-54, 224,038 frames, 1 h 33 min with an autoland; lift-off at
+frame 38,220): every unhealthy frame as the wrapper sends it; on the healthy frames (ELAC 1 222,005, ELAC 2 221,843)
+all 34 bus leaves, all 12 discretes and the analog orders of the computer not in control of that axis bit-exact on
+every frame. The orders of the active laws differ by a few ULP from lift-off on:
+
+| Field | Mismatching frames | Max difference |
+|---|---|---|
+| elac2 `left_elev_pos_order_deg`, `right_elev_pos_order_deg` | 184,113 of 221,843 | 3.6e-15 deg |
+| elac2 `ths_pos_order` | 184,122 of 221,843 | 5.4e-13 deg |
+| elac1 `left_aileron_pos_order` | 16,044 of 222,005 | 8.0e-15 deg |
+| elac1 `right_aileron_pos_order` | 15,991 of 222,005 | 8.0e-15 deg |
+
+243,421 of the 443,848 ELAC frames are bit-exact on every field (the ground part and the frames with no roll / pitch
+order difference). With exact inputs the law orders still differ, so L2 is not an artefact of the rebuilt inputs: the
+sim computes the laws differently from this native build. `scripts/efcs-replay-wasm.sh` builds the same replay as
+fbw.wasm is built (clang -flto -O2, the MSFS wasi-sysroot libm) and runs it in V8: it differs from the recording too
+(elevator orders 166,477 frames, THS 183,008, ailerons as native) and agrees with the native replay at lift-off where
+both differ from the recording, so the cause is the sim's ahead-of-time compilation of fbw.wasm (L2, as A1), not the
+inputs or the maths library alone. `sec-replay` in wasm: 0 mismatches, as native. The rebuilt path on the same file (`--rebuild`)
+gives the same five fields on its known-input frames, the elevator orders then up to 9.3e-10 deg (the float bus copies
+of the surface positions feed the laws).
+
+`elac-check` on that file with the recorded inputs (`UNIT=elac SEEDS=1 check-efcs-corpus.sh` on it alone: plain, each
+injector, two mixes, all, `--warm`): 10 runs, 2.24 M steps x 2 ELACs, 28,025 restarts, 0 mismatches.
+
+### Rebuilt inputs (older formats)
 
 No recording format up to 3209004 holds the ELAC model inputs; the drive rebuilds them (the file comment lists every
-field), with a hook (`recordedInputs()`) for a format that records them. Exact: time, sticks and pedals, THS, hydraulic
+field). Exact: time, sticks and pedals, THS, hydraulic
 pressures, ADIRS / RA (FMGC 1's recorded bus inputs), FMGC buses and AP discretes (as `fac_drive.h`), the other ELAC,
 SECs and FACs (records of the right frame), SFCC words from the FACs, LGCIU main gears from the FACs, FCDC bits from the
 SECs, servo failures from the bus SSMs; the sidestick takeover buttons are searched per frame until discrete word 2
@@ -186,7 +223,7 @@ slew (a frame after a slew), the elevator and aileron positions (the float copie
 Result (30 recordings, 4.33 M frames): ELAC frames with known inputs 7,767,464, of which 4,820,654 (62 %) bit-exact on
 every bus word, discrete and analog order; every bus word and discrete is bit-exact on all of them. The remaining
 frames differ only in law-driven analog orders, from lift-off on: elevator orders (at most 2.1e-7 deg), THS order
-(1.4e-12 deg), aileron orders (2.8e-14 deg), a few ulps that the integrators carry on (L2). Approximate frames
+(1.4e-12 deg), aileron orders (2.8e-14 deg): the L2 differences, amplified by the float surface positions. Approximate frames
 (756,042: before FMGC 1 runs, SFCC unknown, hydraulic transitions, long frames, + 60 s): 625,074 bit-exact.
 
 ## Verification (readable vs generated)
@@ -248,7 +285,8 @@ TARGETS='elac-check-stock elac-replay-stock efcs-dump-params-stock efcs-lateral-
   JOBS=2 tools/fmgc-lab/scripts/build.sh stock=master
 UNIT=elac JOBS=2 tools/fmgc-lab/scripts/check-efcs-corpus.sh
 EFCS_ONLY=1 JOBS=2 tools/fmgc-lab/scripts/build-fuzz.sh && UNIT=elac COVERAGE=1 JOBS=2 tools/fmgc-lab/scripts/check-efcs-corpus.sh
-tools/fmgc-lab/build/elac-replay-stock ~/fdr-corpus/raw/<file>.fdr
+tools/fmgc-lab/build/elac-replay-stock [--rebuild] ~/fdr-corpus/raw/<file>.fdr
+tools/fmgc-lab/scripts/efcs-replay-wasm.sh build && tools/fmgc-lab/scripts/efcs-replay-wasm.sh run elac ~/fdr-corpus/raw/<file>.fdr
 UNIT=elac JOBS=2 tools/fmgc-lab/scripts/mutate-efcs.sh
 ```
 

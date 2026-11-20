@@ -101,6 +101,21 @@ dumping memories, 6 rate limiters; THS order, integrator, reload; battery confir
 
 ## Replay (`src/efcs_drive.h`, `sec-replay`)
 
+### Recorded inputs (3209005)
+
+As the ELAC (`docs/elac.md`): the SEC inputs recorded by the personal format 3209005 (`Sec::update()` copies them right
+before `setExternalInputs()`, computer_running included), used as they are unless `--rebuild`. The SEC wrapper steps
+its model on every update (computer_running false while the CPU is stopped), so no SEC block repeats.
+
+Result on the first 3209005 recording (2026-11-19-21-34-54, 224,038 frames, 1 h 33 min with an autoland): every
+unhealthy frame as the wrapper sends it, and **all 50 fields of all three SECs bit-exact on every healthy frame**
+(220,631 + 220,528 + 220,528). The SEC's pitch laws (the alternate law calls cos, cf. L2) reach its outputs only when
+it controls the elevators or the THS, which no SEC did in that flight. The rebuilt path on the same file: 19 frames per SEC differ in discrete word 2 bit 18 (gear not uplocked, at a gear
+transition), plus the cold start and approximate frames. `sec-check` with the recorded inputs (10 runs on that file:
+plain, each injector, mixes, `--warm`): 2.24 M steps x 3 SECs, 25,132 restarts, 0 mismatches.
+
+### Rebuilt inputs (older formats)
+
 The same drive as the ELAC's (SECs after the ELACs). Exact: as the ELAC, plus TLAs (recorded angles), the speed brake
 lever (recorded handle position and armed flag), ELAC buses / discretes of the frame, the other SEC. Rebuilt from the
 FACs: LGCIU main gears and "gear not uplocked" (FAC word 5 bits 18-20; the handle bit from the recorded gear handle).

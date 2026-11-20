@@ -427,9 +427,10 @@ Spec, inputs, outputs, memories, FCOM checks: `docs/elac.md`, `docs/sec.md`; fin
 ```sh
 TARGETS='elac-check-stock elac-replay-stock sec-check-stock sec-replay-stock efcs-dump-params-stock
   efcs-pitch-law-check-stock efcs-lateral-law-check-stock' JOBS=2 scripts/build.sh stock=master
-build/elac-replay-stock [--from N] [--to N] [--list N] [--ieee] file.fdr        # sec-replay-stock: the same for the SECs
+build/elac-replay-stock [--from N] [--to N] [--list N] [--rebuild] [--ieee] file.fdr   # sec-replay-stock: the same
 build/elac-check-stock [--script SEED] [--failures SEED] [--discretes SEED] [--power SEED] [--sim SEED] \
-  [--warm FILE] [--time] file.fdr                                              # sec-check-stock: the same
+  [--warm FILE] [--time] [--rebuild] file.fdr                                  # sec-check-stock: the same
+scripts/efcs-replay-wasm.sh build && scripts/efcs-replay-wasm.sh run elac file.fdr   # the replay compiled as fbw.wasm, in V8
 build/efcs-pitch-law-check-stock --seed S --steps N [--law normal|alternate|direct|all]   # law level, synthetic
 build/efcs-lateral-law-check-stock --seed S --steps N
 UNIT=elac JOBS=2 [SEEDS=2] scripts/check-efcs-corpus.sh       # UNIT=sec for the SECs; then the replay summary
@@ -438,12 +439,15 @@ PITCH_ONLY=1 scripts/build-fuzz.sh && scripts/pitch-law-coverage.sh             
 UNIT=elac JOBS=2 scripts/mutate-efcs.sh                         # UNIT=sec for the SEC
 ```
 
-- No recording format up to 3209004 holds the ELAC / SEC model inputs. `src/efcs_drive.h` rebuilds them (the file
+- The personal format 3209005 (branch `personal/fdr-fbw`) records each ELAC's and SEC's model inputs as the wrapper
+  handed them to the model; `src/efcs_drive.h` uses them as they are (`--rebuild` ignores them) in the replays, the
+  checks and `check-efcs-corpus.sh`. The ELAC and SEC wrappers step their model on every frame (unlike the FAC), so no
+  block repeats; one that did would not be stepped.
+- Older formats (up to 3209004) do not hold the ELAC / SEC model inputs. `src/efcs_drive.h` rebuilds them (the file
   comment lists each field and how exact it is): ADIRS / RA from FMGC 1's recorded inputs, FMGC buses as `fac_drive.h`,
   the other computers' records of the right frame, SFCC / LGCIU words from the FACs, FCDC bits from the SECs, sticks,
   pedals, THS, hydraulic pressures, TLAs and the speed brake lever from the base records; the takeover pushbuttons by
   search (discrete word 2 must match); estimated: pressure switches, wheel speeds, surface positions (bus floats).
-  `recordedInputs()` is the hook for a format with recorded model inputs (3209005).
 - `elac-check` / `sec-check`: generated and readable computers in lockstep, free-running, every output leaf (717 per
   ELAC, 525 per SEC) and every hidden memory including the laws' (306 per ELAC, 120 per SEC) bit-exact each step.
   Injectors: scripted tours (`src/elac_scenarios.h`, `src/sec_scenarios.h`) and the generic word failures, discrete /
@@ -455,6 +459,13 @@ restarts, 0 mismatches (0.34 / 0.23 us). Law-level checks: pitch laws 20 seeds x
 0 mismatches. Replay against the recorded outputs: SEC 99.98 % of 10.6 M SEC frames with known inputs bit-exact (the
 rest: gear bits at transitions, estimated wheel speeds at touchdown); ELAC 62 % of 7.77 M ELAC frames, every bus word
 and discrete exact, the law-driven orders differing by a few ULP in flight (elevator <= 2.1e-7 deg; finding L2).
+On the first 3209005 recording (2026-11-19-21-34-54, 224,038 frames, autoland), with the recorded inputs: every field
+of the three SECs bit-exact on every healthy frame (661,687 SEC frames); ELAC bus words and discretes bit-exact, the
+active laws' orders a few ULP off from lift-off on (ELAC 2 elevator orders 184,113 of 221,843 frames, <= 3.6e-15 deg;
+THS 184,122, <= 5.4e-13 deg; ELAC 1 aileron orders ~16,000 of 222,005, <= 8e-15 deg). The same replay compiled as
+fbw.wasm and run in V8 (`efcs-replay-wasm.sh`) does not match the recording either: L2 is the sim's ahead-of-time
+compilation, not the inputs. `check-efcs-corpus.sh` on that file with the recorded inputs: ELAC and SEC 10 runs each,
+0 mismatches.
 Coverage: `ElacComputer.cpp` 95.6 % of branches (1216/1272), `SecComputer.cpp` 95.8 % (799/834), laws 93-100 %;
 every missing side is listed in `docs/elac.md` / `docs/sec.md` (unreachable but for 3 + 2 reachable sides not
 reached). Mutation test: ELAC 694 / 765 caught, SEC 533 / 582 (survivors classified in
