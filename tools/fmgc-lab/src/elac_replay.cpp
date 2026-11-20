@@ -2,22 +2,30 @@
 //
 // SPDX-License-Identifier: GPL-3.0
 
-// Replays the generated ELACs over a flight data recording: both ELACs' inputs are rebuilt from the record
-// (src/efcs_drive.h), the generated ElacComputer is stepped with them, and its outputs are compared with the recorded
-// ones (bus, discretes, analog orders), bit-exact field by field. On frames where an ELAC was not healthy the recording
-// is checked against what the wrapper sends then (every bus word but two FailureWarning with 0, no discrete, 0 orders).
+// Replays the generated ELACs over a flight data recording: both ELACs' inputs are taken from the record (3209005) or
+// rebuilt from it (older formats; src/efcs_drive.h), the generated ElacComputer is stepped with them, and its outputs
+// are compared with the recorded ones (bus, discretes, analog orders), bit-exact field by field. On frames where an
+// ELAC was not healthy the recording is checked against what the wrapper sends then (every bus word but two
+// FailureWarning with 0, no discrete, 0 orders).
 //
-// Frames are classed "approximate" when an input is known to be estimated: FMGC 1 not running yet (stand-in sensor
+// Rebuilt inputs: frames are classed "approximate" when an input is known to be estimated: FMGC 1 not running yet (stand-in sensor
 // data) or frozen to the end, an SFCC not known from its FAC, a hydraulic pressure transition (the low pressure
 // discretes are estimated), a frame longer than 0.5 s (a slew before it: slew_on unknown), each with the following
 // kSettleSeconds while filters and integrators converge. The other frames have every input known except the elevator
 // and aileron positions (the float copies on the ELAC bus; the sim's values are doubles), which feed the laws: the
 // remaining mismatches measure that.
 //
-// Usage: elac-replay [--from N] [--to N] [--list N] [--ieee] <file.fdr>
+// With a 3209005 recording the inputs are the recorded ones (every ELAC's model inputs as its wrapper handed them over):
+// every frame then has known inputs, and every remaining mismatch is a difference between the sim's computation and
+// this build's. An ELAC whose recorded block did not advance (not stepped in the sim) is not stepped either.
+//
+// Usage: elac-replay [--from N] [--to N] [--list N] [--rebuild] [--ieee] <file.fdr>
+//   --rebuild: rebuild the inputs even when the recording holds them
 // Exit status: 0 = every compared field matched, 1 = mismatches, 2 = usage/file error.
 
+#if defined(__SSE__)
 #include <xmmintrin.h>
+#endif
 
 #include <cmath>
 #include <cstdint>
@@ -61,6 +69,7 @@ int main(int argc, char** argv) {
   long from = 0, to = -1;
   int maxListed = 60;
   bool ftz = true;
+  EfcsInputDrive::Options opt;
   std::string path;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
@@ -72,6 +81,8 @@ int main(int argc, char** argv) {
       maxListed = std::atoi(argv[++i]);
     } else if (a == "--ieee") {
       ftz = false;
+    } else if (a == "--rebuild") {
+      opt.rebuild = true;
     } else if (path.empty() && !a.empty() && a[0] != '-') {
       path = a;
     } else {
@@ -80,13 +91,17 @@ int main(int argc, char** argv) {
     }
   }
   if (path.empty()) {
-    std::fprintf(stderr, "usage: elac-replay [--from N] [--to N] [--list N] [--ieee] <file.fdr>\n");
+    std::fprintf(stderr, "usage: elac-replay [--from N] [--to N] [--list N] [--rebuild] [--ieee] <file.fdr>\n");
     return 2;
   }
-  // the sim runs with denormals flushed to zero (MXCSR FTZ and DAZ)
+  // the sim runs with denormals flushed to zero (MXCSR FTZ and DAZ); wasm (scripts/efcs-replay-wasm.sh) keeps them
+#if defined(__SSE__)
   if (ftz) _mm_setcsr(_mm_getcsr() | 0x8040);
+#else
+  (void)ftz;
+#endif
 
-  EfcsInputDrive drive(path);
+  EfcsInputDrive drive(path, opt);
   if (!drive.ok()) {
     std::fprintf(stderr, "error: %s\n", drive.error().c_str());
     return 2;
@@ -140,17 +155,23 @@ int main(int argc, char** argv) {
   std::printf("file     %s (interface %llu)\n", path.c_str(), static_cast<unsigned long long>(drive.version()));
   std::printf("frames   %ld recorded; healthy elac1 %ld, elac2 %ld\n", drive.frames(), drive.elacHealthyFrames(0),
               drive.elacHealthyFrames(1));
-  std::printf("inputs   fmgc1 not running %ld frames, fmgc2 held %ld, A/B order words differing %ld; SFCC unknown %ld, "
-              "hydraulic transitions %ld, long frames %ld, sidestick priority bits %ld; takeover pushbuttons inferred on %ld "
-              "frames (unresolved %ld)\n",
-              drive.fmgc1Frozen(), drive.fmgc2ApproxFrames(), drive.abMismatch(), drive.sfccUnknownFrames(),
-              drive.hydTransitionFrames(), drive.longFrames(), drive.priorityFrames(), drive.priorityPressedFrames(),
-              drive.priorityUnresolvedFrames());
+  if (drive.recordedInputs()) {
+    std::printf("inputs   recorded (3209005); not stepped elac1 %ld, elac2 %ld frames; sidestick priority bits %ld, "
+                "takeover pushbuttons pressed on %ld frames\n",
+                drive.elacNotStepped(0), drive.elacNotStepped(1), drive.priorityFrames(), drive.priorityPressedFrames());
+  } else {
+    std::printf("inputs   rebuilt; fmgc1 not running %ld frames, fmgc2 held %ld, A/B order words differing %ld; SFCC unknown "
+                "%ld, hydraulic transitions %ld, long frames %ld, sidestick priority bits %ld; takeover pushbuttons inferred "
+                "on %ld frames (unresolved %ld)\n",
+                drive.fmgc1Frozen(), drive.fmgc2ApproxFrames(), drive.abMismatch(), drive.sfccUnknownFrames(),
+                drive.hydTransitionFrames(), drive.longFrames(), drive.priorityFrames(), drive.priorityPressedFrames(),
+                drive.priorityUnresolvedFrames());
+  }
   std::printf("unhealthy frames not as the wrapper sends them: elac1 %ld, elac2 %ld\n", unhealthyBad[0], unhealthyBad[1]);
 
   long failing[2] = {0, 0};
   int listed = 0;
-  std::printf("\n%-62s %9s %9s %8s %8s  %s\n", "field", "mismatch", "first", "max ulp", "max diff",
+  std::printf("\n%-62s %9s %9s %9s %8s %8s  %s\n", "field", "mismatch", "of", "first", "max ulp", "max diff",
               "first values (recorded / replay)");
   for (int k = 0; k < 2; k++) {
     for (int i = 0; i < 2; i++) {
@@ -162,14 +183,17 @@ int main(int argc, char** argv) {
           if (l.mismatches == 0) continue;
           failing[k]++;
           if (listed++ < maxListed) {
-            std::printf("%-62s %9ld %9ld %8.3g %8.2g  t %.2f %s / %s\n", l.name.c_str(), l.mismatches, l.firstStep,
-                        (*dev)[j].ulp, (*dev)[j].abs, l.firstTime, l.firstExpected.c_str(), l.firstGot.c_str());
+            std::printf("%-62s %9ld %9ld %9ld %8.3g %8.2g  t %.2f %s / %s\n", l.name.c_str(), l.mismatches, compared[k][i],
+                        l.firstStep, (*dev)[j].ulp, (*dev)[j].abs, l.firstTime, l.firstExpected.c_str(), l.firstGot.c_str());
           }
         }
       }
     }
   }
-  std::printf("\nknown inputs:       ELAC frames compared %ld + %ld, bit-exact %ld; %ld fields with mismatches on %ld "
+  std::printf("\n%zu fields per ELAC (bus %zu, discretes %zu, analog %zu); the fields not listed matched on every frame\n",
+              bus[0][0].size() + disc[0][0].size() + analog[0][0].size(), bus[0][0].size(), disc[0][0].size(),
+              analog[0][0].size());
+  std::printf("known inputs:       ELAC frames compared %ld + %ld, bit-exact %ld; %ld fields with mismatches on %ld "
               "frames (first %ld)\n",
               compared[0][0], compared[0][1], exactFrames[0], failing[0], mismatchFrames[0], firstMismatch);
   std::printf("approximate inputs: ELAC frames compared %ld + %ld, bit-exact %ld; %ld fields with mismatches on %ld "

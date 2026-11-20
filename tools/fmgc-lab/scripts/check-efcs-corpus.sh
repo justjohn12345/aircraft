@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs the ELAC or SEC differential check (readable vs generated, every computer, free-running lockstep, every output
 # field and hidden memory bit-exact; build/<unit>-check-<variant>, src/check_<unit>.cpp) over every recording, with
-# these configs (inputs rebuilt from the record, src/efcs_drive.h):
+# these configs (the recorded inputs of a 3209005 file, else inputs rebuilt from the record; src/efcs_drive.h):
 #   plain; and for each seed 1..SEEDS: every injector alone (--script --failures --discretes --power --sim), two mixes
 #   and everything at once; one --warm run (the readable initialize() is a complete reset).
 # Then <unit>-replay on every recording (the generated computers against the recorded outputs), summarised.
@@ -99,7 +99,7 @@ if [ -x "$replay" ] && [ -z "${NO_REPLAY:-}" ]; then
     /^known inputs:/ {kc += sum($0, "c"); ke += sum($0, "e")}
     /^approximate inputs:/ {ac += sum($0, "c"); ae += sum($0, "e")}
     /^(elac|sec)[0-9]\./ {
-      name = $1; sub(/^(elac|sec)[0-9]\./, "", name); m[name] += $2; if ($5 + 0 > d[name]) d[name] = $5 + 0
+      name = $1; sub(/^(elac|sec)[0-9]\./, "", name); m[name] += $2; if ($6 + 0 > d[name]) d[name] = $6 + 0
     }
     END {
       printf "replay: %d recordings; known inputs %d computer frames, %d bit-exact (%.2f%%); approximate inputs %d, %d bit-exact\n",

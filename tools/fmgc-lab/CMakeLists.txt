@@ -374,7 +374,7 @@ foreach(variant ${MODEL_VARIANTS})
   target_include_directories(efcs-dump-params-${name} PRIVATE ${gen_dir} ${WASM_SRC})
   target_link_libraries(efcs-dump-params-${name} PRIVATE elac_model_${name} sec_model_${name} -static)
 
-  # ELAC: replay over any recording (inputs rebuilt from the record, src/efcs_drive.h)
+  # ELAC: replay over any recording (recorded inputs of a 3209005 file, else rebuilt from the record; src/efcs_drive.h)
   add_custom_command(
     OUTPUT ${gen_dir}/elac_fields.gen.h
     COMMAND ${CMAKE_COMMAND} -E make_directory ${gen_dir}

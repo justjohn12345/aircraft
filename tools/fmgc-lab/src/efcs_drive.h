@@ -3,13 +3,25 @@
 // SPDX-License-Identifier: GPL-3.0
 
 // ELAC (and SEC) inputs from a flight data recording, for the replays (src/elac_replay.cpp) and the differential checks
-// (src/check_elac.cpp). Both ELACs every frame.
+// (src/check_elac.cpp, src/check_sec.cpp). Both ELACs and the three SECs every frame.
 //
-// The recordings up to 3209004 hold only the ELAC outputs as the wrapper (elac/Elac.cpp) gives them (bus, discretes,
-// analog orders). The inputs are rebuilt the way FlyByWireInterface::updateElac() (~1350) builds them, from what the
-// record holds. Order of a frame in the sim: sensors, FCU, FMGC 1, FMGC 2, ELAC 1, ELAC 2, SEC 1-3, FAC 1-2, FCDC 1-2,
-// FADECs, recorder; the EFCS computers do not run in active pause (no recorded frame either). `recordedInputs()` is the
-// place for a format that records the model inputs (3209005): when it returns true the rebuild is skipped.
+// Recorded (personal format 3209005, FdrFrame::hasFbwInputs): each ELAC's and SEC's model inputs exactly as its wrapper
+// (elac/Elac.cpp, sec/Sec.cpp) handed them to the model at its last step; used as they are (Options::rebuild ignores
+// them): no rebuilding, no takeover pushbutton search, no estimated inputs. The ELAC wrapper sets computer_running after
+// handing the inputs over, so the recorded (and modelled) computer_running is the previous frame's monitoringHealthy
+// (the recorded digital_output_validated of a healthy ELAC is the model's own output, which follows computer_running:
+// the rebuilt path's computer_running = digital_output_validated differs from it only on the frame an ELAC goes
+// unhealthy).
+// Unlike the FAC's, the ELAC and SEC wrappers step their model on every update, healthy or not (an unpowered or failed
+// computer steps with computer_running false), and FlyByWireInterface updates them on every recorded frame (neither
+// runs in active pause, nor does the recorder). A unit whose block does not advance (its monotonic time equal to the
+// previous frame's: not seen in the 3209005 recordings) is taken as not stepped, as src/fac_drive.h does, and is not
+// stepped here.
+//
+// Rebuilt (every older format: up to 3209004 the recordings hold only the ELAC outputs as the wrapper gives them: bus,
+// discretes, analog orders). The inputs are rebuilt the way FlyByWireInterface::updateElac() (~1350) builds them, from
+// what the record holds. Order of a frame in the sim: sensors, FCU, FMGC 1, FMGC 2, ELAC 1, ELAC 2, SEC 1-3, FAC 1-2,
+// FCDC 1-2, FADECs, recorder; the EFCS computers do not run in active pause (no recorded frame either).
 //
 //   time.dt, simulation_time    the frame's recorded dt and time; monotonic_time = the sum of the recorded dt
 //   sim_data                    all false: the laws do not run in pause or slew (the frame after a slew has slew_on true
@@ -131,7 +143,9 @@ struct PressureSwitch {
 
 class EfcsInputDrive {
  public:
-  struct Options {};
+  struct Options {
+    bool rebuild = false;  // rebuild the inputs even when the recording holds them (3209005)
+  };
 
   struct StepInfo {
     long frame;
@@ -146,9 +160,12 @@ class EfcsInputDrive {
     int priorityMask;         // the inferred takeover pushbuttons (bit 0 captain, bit 1 F/O)
     bool secHealthy[3];       // the SEC was healthy (bus not FailureWarning)
     bool wheelSpeedApprox;    // wheel speeds estimated (an SEC threshold within reach)
+    bool recorded;            // the inputs are the recorded ones (3209005)
+    bool elacStepped[2];      // the ELAC's model stepped on this frame (false only for a recorded block that repeats)
+    bool secStepped[3];       // the same for the SECs
   };
 
-  EfcsInputDrive(const std::string& path, Options opt = {}) : reader_(path), opt_(opt) {
+  EfcsInputDrive(const std::string& path, Options opt) : reader_(path), opt_(opt) {
     for (auto& b : buf_) {
       b = std::make_unique<FdrFrame>();
       std::memset(b.get(), 0, sizeof(FdrFrame));
@@ -172,7 +189,7 @@ class EfcsInputDrive {
     proxy_ = std::make_unique<FmgcRecord>();
     std::memset(proxy_.get(), 0, sizeof(FmgcRecord));
     if (reader_.ok()) {
-      prepass(path);
+      if (!recordedInputs()) prepass(path);
       haveNext_ = reader_.next(*buf_[2]);
     }
   }
@@ -191,6 +208,11 @@ class EfcsInputDrive {
   long priorityFrames() const { return priorityFrames_; }
   long priorityPressedFrames() const { return priorityPressed_; }
   long priorityUnresolvedFrames() const { return priorityUnresolved_; }
+  /** The inputs are the recorded ones (a 3209005 recording, not Options::rebuild). */
+  bool recordedInputs() const { return reader_.hasFbwInputs() && !opt_.rebuild; }
+  /** Recorded frames on which ELAC i / SEC i did not step (its recorded input block repeated). */
+  long elacNotStepped(int i) const { return elacNotStepped_[i]; }
+  long secNotStepped(int i) const { return secNotStepped_[i]; }
 
   /** The reference (generated) ELACs, stepped with the final inputs of each frame. */
   const ElacComputer& elac(int i) const { return *elac_[i]; }
@@ -225,14 +247,25 @@ class EfcsInputDrive {
     StepInfo info{};
     info.frame = frames_;
     info.fdr = &f;
+    for (int i = 0; i < 2; i++) {
+      info.elacHealthy[i] = f.elac[i].discrete_outputs.digital_output_validated;
+      elacHealthy_[i] += info.elacHealthy[i];
+      info.elacStepped[i] = true;
+    }
+    for (int i = 0; i < 3; i++) {
+      info.secHealthy[i] = f.sec[i].bus_outputs.discrete_status_word_1.SSM != efcs_drive::kFw;
+      secHealthy_[i] += info.secHealthy[i];
+      info.secStepped[i] = true;
+    }
+    if (recordedInputs()) {
+      nextRecorded(f, prev, first, info, step);
+      return true;
+    }
+
     info.fmgc1Running = running_[frames_];
     fmgc1Frozen_ += !info.fmgc1Running;
     const FmgcRecord& m = info.fmgc1Running || frames_ >= firstRunning_ || firstRunning_ < 0 ? f.fmgc1 : *proxy_;
     info.approxInputs = &m == proxy_.get() || approxEnd_[frames_];
-    for (int i = 0; i < 2; i++) {
-      info.elacHealthy[i] = f.elac[i].discrete_outputs.digital_output_validated;
-      elacHealthy_[i] += info.elacHealthy[i];
-    }
     info.longFrame = f.base.simulation_delta_time_s > 0.5;
     longFrames_ += info.longFrame;
 
@@ -264,9 +297,7 @@ class EfcsInputDrive {
     info.hydTransition = f.base.simulation_time_s - lastHydTransition_ <= 2.0;
     hydTransition_ += info.hydTransition;
 
-    for (int i = 0; i < 2; i++) {
-      if (!recordedInputs(i, f, elacIn_[i])) buildElacInputs(i, f, m, prev, first, info);
-    }
+    for (int i = 0; i < 2; i++) buildElacInputs(i, f, m, prev, first, info);
     priorityFrames_ += (bitOf(f.elac[0].bus_outputs.discrete_status_word_2, 17) ||
                         bitOf(f.elac[0].bus_outputs.discrete_status_word_2, 18));
 
@@ -275,10 +306,6 @@ class EfcsInputDrive {
     step(s, info);
 
     // SECs (after the ELACs in the sim)
-    for (int i = 0; i < 3; i++) {
-      info.secHealthy[i] = f.sec[i].bus_outputs.discrete_status_word_1.SSM != efcs_drive::kFw;
-      secHealthy_[i] += info.secHealthy[i];
-    }
     for (int i = 0; i < 3; i++) {
       buildSecInputs(i, f, nxt, m, prev, first, info);
       secExt_->in = secIn_[i];
@@ -295,6 +322,50 @@ class EfcsInputDrive {
 
  private:
   static bool bitOf(const base_arinc_429& w, int n) { return efcs_drive::bitOf(w, n); }
+
+  /**
+   * A frame of a 3209005 recording: the recorded inputs as they are. A unit steps unless its block repeats the previous
+   * frame's (same monotonic time); the first frame always steps.
+   */
+  void nextRecorded(const FdrFrame& f, const FdrFrame& prev, bool first, StepInfo& info,
+                    const std::function<void(elac_inputs (&)[2], const StepInfo&)>& step) {
+    info.recorded = true;
+    info.approxInputs = false;
+    info.fmgc1Running = true;
+    for (int i = 0; i < 2; i++) {
+      elacIn_[i] = f.elacInputs[i];
+      info.elacStepped[i] = first || f.elacInputs[i].time.monotonic_time != prev.elacInputs[i].time.monotonic_time;
+      elacNotStepped_[i] += !info.elacStepped[i];
+      if (info.elacStepped[i]) {
+        elacExt_->in = elacIn_[i];
+        elac_[i]->setExternalInputs(elacExt_.get());
+        elac_[i]->step();
+      }
+    }
+    const base_elac_discrete_inputs& d = elacIn_[0].discrete_inputs;
+    info.priorityMask = (d.capt_priority_takeover_pressed ? 1 : 0) | (d.fo_priority_takeover_pressed ? 2 : 0);
+    priorityPressed_ += info.priorityMask != 0;
+    priorityFrames_ += (bitOf(f.elac[0].bus_outputs.discrete_status_word_2, 17) ||
+                        bitOf(f.elac[0].bus_outputs.discrete_status_word_2, 18));
+    elac_inputs s[2] = {elacIn_[0], elacIn_[1]};
+    step(s, info);
+
+    for (int i = 0; i < 3; i++) {
+      secIn_[i] = f.secInputs[i];
+      info.secStepped[i] = first || f.secInputs[i].time.monotonic_time != prev.secInputs[i].time.monotonic_time;
+      secNotStepped_[i] += !info.secStepped[i];
+      if (info.secStepped[i]) {
+        secExt_->in = secIn_[i];
+        sec_[i]->setExternalInputs(secExt_.get());
+        sec_[i]->step();
+      }
+    }
+    if (secStep_) {
+      sec_inputs t[3] = {secIn_[0], secIn_[1], secIn_[2]};
+      (*secStep_)(t, info);
+    }
+    frames_++;
+  }
 
   void stepElacs() {
     for (int i = 0; i < 2; i++) {
@@ -478,9 +549,6 @@ class EfcsInputDrive {
       (k == 0 ? b.lgciu_1_bus : b.lgciu_2_bus) = lgciuFromFac(fb, handleDown);
     }
   }
-
-  /** A recording format with the ELAC model inputs (3209005) fills them here. */
-  bool recordedInputs(int, const FdrFrame&, elac_inputs&) { return false; }
 
   /** `own`: FMGC 1's record of this frame; `m`: the record standing in for the sensor buses and FMS words. */
   void buildFmgcBuses(const FmgcRecord& own, const FmgcRecord& m, bool fmgc1Running) {
@@ -711,4 +779,5 @@ class EfcsInputDrive {
   long sfccUnknown_ = 0, hydTransition_ = 0, longFrames_ = 0, priorityFrames_ = 0;
   int lastPriority_ = 0;
   long priorityPressed_ = 0, priorityUnresolved_ = 0;
+  long elacNotStepped_[2] = {0, 0}, secNotStepped_[3] = {0, 0, 0};
 };

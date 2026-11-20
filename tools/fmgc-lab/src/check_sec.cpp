@@ -8,10 +8,11 @@
 // bus) is compared leaf by leaf, bit-exact (floats by bit pattern; two NaNs match whatever their sign and payload), and
 // so are the hidden memories (every DWork field of the SEC and of its three laws, src/sec_state.h).
 //
-// Inputs (src/efcs_drive.h): the three SECs' inputs rebuilt from any recording. Injectors, combinable: --script
-// (src/sec_scenarios.h), --failures, --discretes, --power, --sim (src/efcs_scenarios.h). --warm FILE: run both over
-// FILE first, then re-construct the generated SECs and initialize() both (checks that the readable initialize() is a
-// complete reset). --time: step times only.
+// Inputs (src/efcs_drive.h): the three SECs' recorded inputs (3209005), or inputs rebuilt from any older recording
+// (--rebuild: rebuilt even from a 3209005 one); every SEC steps on every frame (the check is differential).
+// Injectors, combinable: --script (src/sec_scenarios.h), --failures, --discretes, --power, --sim (src/efcs_scenarios.h).
+// --warm FILE: run both over FILE first, then re-construct the generated SECs and initialize() both (checks that the
+// readable initialize() is a complete reset). --time: step times only.
 //
 // Exit status 0 when every leaf and hidden memory matched on every step, 1 on any mismatch, 2 on usage/file errors.
 
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
   long scriptSeed = -1, failuresSeed = -1, discretesSeed = -1, powerSeed = -1, simSeed = -1;
   int maxListed = 40;
   bool timeOnly = false;
+  EfcsInputDrive::Options opt;
   std::string path, warmPath;
   bool usage = false;
   for (int i = 1; i < argc && !usage; i++) {
@@ -88,6 +90,8 @@ int main(int argc, char** argv) {
       warmPath = argv[++i];
     } else if (a == "--time") {
       timeOnly = true;
+    } else if (a == "--rebuild") {
+      opt.rebuild = true;
     } else if (path.empty() && !a.empty() && a[0] != '-') {
       path = a;
     } else {
@@ -97,7 +101,7 @@ int main(int argc, char** argv) {
   if (path.empty() || usage) {
     std::fprintf(stderr,
                  "usage: sec-check [--script SEED] [--failures SEED] [--discretes SEED] [--power SEED] [--sim SEED] "
-                 "[--warm FILE] [--time] [--list N] <file.fdr>\n");
+                 "[--warm FILE] [--time] [--rebuild] [--list N] <file.fdr>\n");
     return 2;
   }
 
@@ -111,7 +115,7 @@ int main(int argc, char** argv) {
   auto ext = std::make_unique<SecComputer::ExternalInputs_SecComputer_T>();
 
   if (!warmPath.empty()) {
-    EfcsInputDrive warm(warmPath);
+    EfcsInputDrive warm(warmPath, opt);
     if (!warm.ok()) {
       std::fprintf(stderr, "error: %s\n", warm.error().c_str());
       return 2;
@@ -137,7 +141,7 @@ int main(int argc, char** argv) {
     std::printf("warm     %s (%ld frames, script 99), then initialize()\n", warmPath.c_str(), warm.frames());
   }
 
-  EfcsInputDrive drive(path);
+  EfcsInputDrive drive(path, opt);
   if (!drive.ok()) {
     std::fprintf(stderr, "error: %s\n", drive.error().c_str());
     return 2;
@@ -258,7 +262,7 @@ int main(int argc, char** argv) {
   while (drive.next(none, step)) {
   }
 
-  std::string mode = "inputs rebuilt from the record";
+  std::string mode = drive.recordedInputs() ? "recorded SEC inputs (3209005)" : "inputs rebuilt from the record";
   auto addMode = [&](const char* name, long seed, long episodes) {
     if (seed >= 0) mode += std::string(", ") + name + " (seed " + std::to_string(seed) + ", " + std::to_string(episodes) +
                            " episodes)";
