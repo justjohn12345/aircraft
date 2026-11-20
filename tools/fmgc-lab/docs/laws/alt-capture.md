@@ -123,5 +123,7 @@ capped at 10000 ft, |dH| ≥ 1 ft):
   83 ft, arrival 621 and 561 fpm instead of 788 and 660. Minor.
 - Nothing carries over, so the on-ground entries no longer affect later captures (finding 2 is gone, as with the
   personal fix).
-- No guards: Hdot exactly +0 with dH > 0 (or Hdot −0 with dH < 0), or dH exactly 0, gives `inf · 0` = NaN for that capture
-  (the personal fix clamps both). Not seen in the corpus (the on-ground V/S is never exactly 0), so theoretical.
+- Zero inputs (corrected 2026-11-20 after FBW's reply): `fmax(NaN, 0.1)` = 0.1, so dH = Hdot = 0 gives a 50 ft
+  offset, not NaN (k is still 0/0 there). Hdot exactly 0 with dH ≠ 0 would make the offset inf and the command NaN,
+  but ALT* only engages when sign(dH) == sign(V/S) (`readable/vertical_alt.cpp`, capture condition), so that needs the
+  V/S to be exactly 0 on the frame before engagement and not on the engagement frame. Not reachable in practice.
