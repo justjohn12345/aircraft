@@ -32,11 +32,9 @@ struct SpeedOnPitchLaw {
 };
 
 struct AltLawState {
-  // ALT* capture law (embedded MATLAB function, persistent variables)
-  bool captureWasActive = false;   // law was ALT_ACQ last frame
-  bool captureWasActivePrimed = false;
+  // ALT* capture law (embedded MATLAB function, persistent variables; frozen while ALT_ACQ is active)
   double captureGain = 5.0;        // k, 1/min
-  double captureOffsetFt = 0.0;    // dH_offset
+  double captureOffsetFt = 40.0;   // dH_offset
   double captureMaxHdot = 1500.0;  // maxH_dot, fpm: |V/S| at entry
   SpeedOnPitchLaw altAcqVls;
   SpeedOnPitchLaw altAcqVmax;

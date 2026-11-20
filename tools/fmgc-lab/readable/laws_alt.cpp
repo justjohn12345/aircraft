@@ -4,7 +4,7 @@
 
 // ALT_ACQ (ALT*) and ALT_HOLD laws. Generated: FmgcOuterLoops.cpp 2754–3067 (ALT_ACQ: capture law, VLS/VMAX speed
 // protection) and 3069–3107 (ALT_HOLD); the ALT_HOLD AP command is limited at 4304. Both run every frame whatever the
-// active law. Branch personal/fmgc-readable-fixes: stock except the ALT* entry gain fix (= personal/fmgc-fixes).
+// active law. Branch personal/fmgc-readable-fixes: stock except the ALT* capture law, which is FBW's fix (PR #11035).
 
 #include "laws.h"
 
@@ -37,10 +37,10 @@ constexpr double kSpeedErrorGain = 0.33333333333333331;  // deg per kt of speed 
 constexpr double kSpeedErrorLimitDeg = 4;                // ... limited to ±4°
 
 // ALT* capture law
-constexpr double kCaptureArrivalVsBase = 500;     // dH_offset = |500/|k| - 100| ft
+constexpr double kCaptureArrivalVsBase = 500;     // dH_offset = |500·max(dH/Hdot, 0.1 min) - 100| ft
 constexpr double kCaptureArrivalVsSlope = 100;
-constexpr double kCaptureMinEntryErrorFt = 1;     // fix: entry altitude error kept at least this far from 0
-constexpr double kCaptureMaxOffsetFt = 10000;     // fix: bound on dH_offset
+constexpr double kCaptureMinTimeToGoMin = 0.1;    // dH/Hdot floor (min); also used when moving away from the target
+constexpr double kCaptureInitialOffsetFt = 40;    // dH_offset at power-up
 constexpr double kAltAcqApGain = 0.35;            // AP gain on the capture law's FPA change
 constexpr double kSpeedProtectionApGain = 0.36;   // AP gain on the VLS / VMAX commands
 constexpr double kSpeedProtectionMarginKn = 5;    // protection active within 5 kt of VLS / VMAX
@@ -118,8 +118,7 @@ double SpeedOnPitchLaw::update(const ap_laws_output& in, double speedRefKn) {
 }
 
 void VerticalLaws::resetAlt() {
-  alt_.captureWasActivePrimed = false;
-  alt_.captureOffsetFt = 0.0;
+  alt_.captureOffsetFt = kCaptureInitialOffsetFt;
   alt_.captureGain = 5.0;
   alt_.captureMaxHdot = 1500.0;
   alt_.altAcqVls.reset();
@@ -132,36 +131,21 @@ void VerticalLaws::computeAlt(const ap_laws_output& in, LawResults& out) {
   const double law = in.input.vertical_law;
   const double hDot = in.data.H_dot_ft_min;
 
-  // ---- ALT_ACQ: capture law. V/S command k·(dH ± offset), limited to the entry V/S; k and the offset are chosen at
-  // law entry so the command starts at the current V/S.
-  bool captureActive = law == AltAcq;
-  if (!alt_.captureWasActivePrimed) {
-    alt_.captureWasActive = captureActive;
-    alt_.captureWasActivePrimed = true;
-  }
+  // ---- ALT_ACQ: capture law, FBW's fix (PR #11035). V/S command k·(dH ± offset), limited to the entry V/S. Until the
+  // law engages, k, the offset and the limit are recomputed every frame from the current altitude error and V/S, so the
+  // command starts at the current V/S; they are then frozen while ALT_ACQ is active. Nothing carries over from one
+  // capture to the next (stock kept the previous capture's offset, see docs/laws/alt-capture.md).
   double altError = in.input.H_c_ft - in.data.H_ind_ft;
-  double r = sign(altError) * alt_.captureOffsetFt + altError;
-  if (!alt_.captureWasActive && captureActive) {
-    // Fix (stock computes the entry gain from r, which still holds the previous capture's offset; an entry at ~0 V/S,
-    // e.g. ALT* on the ground, made that offset huge and every later capture crawled at ~400 fpm, see
-    // docs/laws/alt-capture.md): gain from the altitude error alone, kept away from 0, offset bounded. Same as stock on
-    // a flight's first capture.
-    double dhEntry = altError;
-    if (std::abs(dhEntry) < kCaptureMinEntryErrorFt) {
-      dhEntry = hDot < 0.0 ? -kCaptureMinEntryErrorFt : kCaptureMinEntryErrorFt;
-    }
-    alt_.captureGain = hDot / dhEntry;
-    alt_.captureOffsetFt = std::fmin(
-        std::abs(kCaptureArrivalVsBase / std::abs(alt_.captureGain) - kCaptureArrivalVsSlope), kCaptureMaxOffsetFt);
-    r = dhEntry + (dhEntry < 0.0 ? -1.0 : 1.0) * alt_.captureOffsetFt;
-    alt_.captureGain = hDot / r;
+  if (law != AltAcq) {
+    alt_.captureOffsetFt = std::abs(std::fmax(altError / hDot, kCaptureMinTimeToGoMin) * kCaptureArrivalVsBase -
+                                    kCaptureArrivalVsSlope);
+    alt_.captureGain = hDot / (sign(altError) * alt_.captureOffsetFt + altError);
     alt_.captureMaxHdot = std::abs(hDot);
   }
-  double captureVsCmd = r * alt_.captureGain;
+  double captureVsCmd = (sign(altError) * alt_.captureOffsetFt + altError) * alt_.captureGain;
   if (std::abs(captureVsCmd) > alt_.captureMaxHdot) {
     captureVsCmd = sign(captureVsCmd) * alt_.captureMaxHdot;
   }
-  alt_.captureWasActive = captureActive;
   double captureFpaChange = vsToFpaChangeDeg(captureVsCmd, in);
 
   // speed protection: below VLS / above VMAX the speed-on-pitch commands take over
