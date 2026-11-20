@@ -123,7 +123,15 @@ capped at 10000 ft, |dH| ≥ 1 ft):
   83 ft, arrival 621 and 561 fpm instead of 788 and 660. Minor.
 - Nothing carries over, so the on-ground entries no longer affect later captures (finding 2 is gone, as with the
   personal fix).
-- Zero inputs (corrected 2026-11-20 after FBW's reply): `fmax(NaN, 0.1)` = 0.1, so dH = Hdot = 0 gives a 50 ft
-  offset, not NaN (k is still 0/0 there). Hdot exactly 0 with dH ≠ 0 would make the offset inf and the command NaN,
-  but ALT* only engages when sign(dH) == sign(V/S) (`readable/vertical_alt.cpp`, capture condition), so that needs the
-  V/S to be exactly 0 on the frame before engagement and not on the engagement frame. Not reachable in practice.
+- Zero inputs: `fmax(NaN, 0.1)` = 0.1 keeps the offset finite, but the gain's denominator `dH + sign(dH)·offset` is
+  0 whenever dH is exactly 0 (sign(0) = 0), so k = Hdot/0. ALT* engages on the frame whose dH and V/S pass the capture
+  condition and freezes that frame's k; with sign(dH) == sign(V/S) required, dH = 0 can only capture with V/S = 0 too,
+  giving k = 0/0 = NaN for the whole capture. Contrived recording (2026-11-20, `fdr-patch-vs` in a scratch worktree:
+  2026-11-10-21-18-10 with the three ADR altitudes set to the 32000 ft target on frames 93553–93554 and the IR V/S
+  set to +0 on frame 93554), replayed through the PR's model: ALT* engages at 93555 with k = NaN; the ALT* command is
+  NaN until ALT engages 21 s later and comes out as the limits: FD pitch bar at +20°, AP pitch command ramping up
+  ~1.5°/s (4.5° → 34.7°). Open loop; in flight the aircraft would pitch up away from the target and ALT* would not end
+  by itself. On the ground the same NaN is masked (IAS below VLS: the VLS protection's fmin replaces it). The readable
+  FMGC reproduces it bit-exact. Needs the indicated altitude (float) to equal the target and the IR V/S to be exactly
+  0 on the same frame while ALT is armed but not captured: not seen in practice. A sign that treats 0 as +1 in the
+  denominator would give k = 0 instead.
